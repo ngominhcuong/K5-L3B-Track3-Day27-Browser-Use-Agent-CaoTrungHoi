@@ -14,7 +14,7 @@
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-- **Quyết định:** `gemini-2.5-flash-lite` cho bước đơn giản; `gemini-3.1-flash-lite` cho quy chế và thu ngân; `gemini-3.5-flash-lite` khi có cảnh báo hoặc lỗi lặp; `gemini-3.8-flash` chỉ khi kẹt. Kệ 6 ảnh bật `gemini-decision-1`. Nén bằng cách bỏ khoảng trắng JSON và chỉ giữ 4 hành động gần nhất, không cắt `ref`, ủy quyền hay sự thật.
+- **Quyết định:** `gemini-3.1-flash-lite` cho bước đơn giản (không bật suy luận) và cho quy chế, thu ngân (suy luận mức thấp); `gemini-3.5-flash-lite` khi có cảnh báo hoặc lỗi lặp; `gemini-3.8-flash` chỉ khi kẹt. Kệ 6 ảnh bật `gemini-decision-1`. Nén bằng cách bỏ khoảng trắng JSON và chỉ giữ 4 hành động gần nhất, không cắt `ref`, ủy quyền hay sự thật.
 - **Đánh đổi:** nén ở mức vừa phải, tiết kiệm ít hơn nhưng không làm model thiếu dữ kiện.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`

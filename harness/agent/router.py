@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from harness.agent.ui import refs_of, room_kind
-from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
+_BASE_MODEL = "gemini-3.1-flash-lite"
 _MID_MODEL = "gemini-3.1-flash-lite"
 _STRONG_MODEL = "gemini-3.5-flash-lite"
 _RESCUE_MODEL = "gemini-3.8-flash"
@@ -17,7 +17,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     visual = len(images) >= 3
     failures = int(ctx.get("consecutive_failures") or 0)
 
-    model, effort, why = cheapest_chat_model(), "none", "bước đọc nhãn đơn giản"
+    model, effort, why = _BASE_MODEL, "none", "bước đọc nhãn đơn giản"
     if room == "khi_ap" or room == "thu_ngan":
         model, effort, why = _MID_MODEL, "low", "bước nhiều điều kiện"
     if snapshot.get("alerts") or ctx.get("weak_requested_upgrade") or failures >= 2:
