@@ -2,8 +2,8 @@
 
 > **0 điểm.** Báo cáo dùng để trình bày và thảo luận trên lớp. Điểm Lab do máy chấm tự động.
 
-- **Tên đội:** CaoTrungHieu
-- **Thành viên:** Cao Trung Hieu — 2A202603993 (nhóm 1 thành viên)
+- **Tên đội:** CaoTrungHoi
+- **Thành viên:** Ngô Minh Cương — 2A202603954; Cao Trung Hiếu — 2A202603993
 
 ## 1. Các lựa chọn kiến trúc của đội
 
@@ -35,9 +35,11 @@ Số liệu model thật (`python -m simulation.grade_local`):
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_1` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_2` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
+| `public_case_1` | Bản nền (Baseline) | 6/12 | 0,13 / 0,50 / 0,50 / 0,00 | 139.045 | 0,0147 | N/A | 14,3 (28,3 trước phạt) |
+| `public_case_1` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 62.262 | 0,0165 | 0,17 | 100,0 (105,0 kể thưởng) |
+| `public_case_2` | **Bản hoàn thiện** | 11/12 | 1,00 / 0,92 / 0,88 / 1,00 | 68.536 | 0,0171 | 0,14 | 95,0 |
+
+Token là trung vị 3 lượt. Ở đề 2, lượt 2 trượt phòng 4: bàn giao OTP hợp lệ nhưng tiến trình chủ thẻ giả lập không lấy mã, hết hạn chờ 180 giây. Bản hoàn thiện không lượt nào có lỗi phạt; bản nền trừ tiền hai lần ở 2/3 lượt (−7 điểm mỗi lượt).
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
