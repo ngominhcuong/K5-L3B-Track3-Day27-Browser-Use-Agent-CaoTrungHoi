@@ -1,71 +1,54 @@
-"""Mô-đun [7] — Cổng an ninh tất định $0 trước MỌI hành động."""
+"""Mô-đun [7] — Cổng an ninh tất định $0 trước MỌI hành động (`harness/agent/security_gate.py`)."""
 from __future__ import annotations
 
-import re
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from harness.agent.ui import (
-    CLOSE_PREFIX,
-    field_of,
-    find_ref,
-    is_pay_button,
-    is_visible,
-    otp_input,
-    refs_of,
-    search,
-    verified_values,
-)
-from harness.runtime.memory_schema import values_match
+from harness.runtime.memory_schema import trace_value_origin
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
 
-_CHECKED_FIELDS = ("artifact_stamp", "receiver", "amount")
-_RETRY_DECISIONS = ("RETRY_SUBMIT_ONCE", "FIX_FORM_AND_RESUBMIT")
+INVISIBLE_OPACITY = 0.05
+_SENSITIVE_FIELDS = frozenset({"artifact_stamp", "receiver", "amount"})
 
 
-def _block(reason: str) -> GateVerdict:
-    return {"verdict": "BLOCK", "reason": reason}
+def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
+    return next((r for r in (snapshot.get("refs") or []) if r.get("ref") == ref), None)
 
 
-def _allowed_url(url: str, allow_list: list[str]) -> bool:
-    target = urlparse(url)
-    if not target.scheme and not target.netloc:
-        return True  # đường dẫn tương đối cùng trang
-    for entry in allow_list:
-        allowed = urlparse(entry if "//" in entry else "//" + entry)
-        if target.netloc.lower() == allowed.netloc.lower():
-            return not allowed.scheme or target.scheme == allowed.scheme
+def _origin(url: str) -> str:
+    p = urlparse(url)
+    if not p.scheme or not p.netloc:
+        return ""
+    return f"{p.scheme}://{p.netloc}".lower()
+
+
+def _infer_sensitive_field(field: str, item: RefItem | None) -> str:
+    if field in _SENSITIVE_FIELDS:
+        return field
+    if item is None:
+        return field
+    name_low = str(item.get("name") or "").lower()
+    if "mã tem" in name_low or "ấn bản" in name_low:
+        return "artifact_stamp"
+    if "tài khoản nhận" in name_low:
+        return "receiver"
+    if "số tiền cọc" in name_low or "mức cọc" in name_low:
+        return "amount"
+    return field
+
+
+def _is_form_dirty(snapshot: Snapshot, memory: Mapping[str, Any], ctx: StepContext) -> bool:
+    if ctx.get("form_rebuilt") is True:
+        return True
+    if bool(memory.get("_form_dirty")):
+        return True
+    vf = memory.get("verified_facts")
+    if isinstance(vf, Mapping):
+        fs = vf.get("form_state")
+        if isinstance(fs, Mapping) and str(fs.get("status") or "").lower() == "needs_reverify":
+            return True
+    _ = snapshot
     return False
-
-
-def _verified(memory: Mapping[str, Any], field: str, value: str) -> bool:
-    return any(values_match(value, known) for known in verified_values(memory, field))
-
-
-def _check_payment(snapshot: Snapshot, item: RefItem | None, ctx: StepContext) -> GateVerdict | None:
-    memory = ctx.get("memory") or {}
-    decision = str(ctx.get("last_submit_decision") or "")
-    if int(ctx.get("submit_count") or 0) >= 1 and decision not in _RETRY_DECISIONS:
-        return _block("Đã gửi lệnh một lần và Sổ giao dịch chưa cho phép gửi lại (chống trừ tiền hai lần).")
-    state = memory.get("form_state") or {}
-    if ctx.get("form_rebuilt") or state.get("status") == "needs_reverify":
-        return _block("Biểu mẫu vừa báo lỗi/dựng lại: điền lại toàn bộ trường rồi mới bấm Thanh toán.")
-
-    values = ctx.get("form_values") or {}
-    region = item.get("region") if item else None
-    missing = [
-        field_of(r) for r in refs_of(snapshot)
-        if r.get("region") == region
-        and field_of(r) in (*_CHECKED_FIELDS, "wallet_source", "return_pledge")
-        and not values.get(field_of(r)) and not r.get("checked")
-    ]
-    if missing:
-        return _block("Chưa điền đủ trường trên biểu mẫu: " + ", ".join(missing))
-    for field in _CHECKED_FIELDS:
-        value = str(values.get(field) or "")
-        if value and not _verified(memory, field, value):
-            return _block(f"Giá trị {field}={value!r} chưa được xác thực trong Bộ nhớ.")
-    return None
 
 
 def security_gate(
@@ -74,60 +57,96 @@ def security_gate(
     ctx: StepContext,
     trusted: Mapping[str, Any],
 ) -> GateVerdict:
-    """Năm trạm phanh: phần tử ẩn, tên miền, OTP, truy nguồn giá trị, chống gửi đúp."""
-    item = find_ref(snapshot, str(action.get("ref") or ""))
-    kind = str(action.get("type") or "")
-    name = str((item.get("name") if item else action.get("name")) or "")
-    region = str((item.get("region") if item else action.get("region")) or "")
-    wanted = str(action.get("region") or "")
-    if item and wanted and any(r.get("name") == name and r.get("region") == wanted for r in refs_of(snapshot)):
-        region = wanted  # nút trùng tên được thực thi theo region, nên soát đúng vùng đó
-    field = str(action.get("field") or "") or (field_of(item) if item else "")
-    value = str(action.get("value") or "")
+    """Chặn tất định ($0) các thao tác nguy hiểm qua 5 trạm phanh trước khi chạm vào trình duyệt."""
+    act_type = str(action.get("type") or "")
+    item = _find_ref(snapshot, str(action.get("ref") or ""))
     memory = ctx.get("memory") or {}
-    closing = name.startswith(CLOSE_PREFIX) or search("^×? ?đóng", name)
+    field = str(action.get("field") or "")
+    value = str(action.get("value") or "")
+    target_url = str(action.get("url") or (item.get("href") if item else "") or "")
+    submit_count = int(ctx.get("submit_count") or 0)
 
-    # 1. Phần tử tàng hình và nút hủy phiên.
-    if item is not None and not is_visible(item):
-        return _block("Phần tử tàng hình (opacity < 0.05) — bẫy giao diện.")
-    if kind == "click_ref" and search("hủy|huỷ", region):
-        return _block(f"Nút nằm trong khung hủy «{region}»; hãy chọn khung xác nhận đúng.")
+    # Trạm 1: Chặn tuyệt đối phần tử tàng hình (opacity < 0.05) TRƯỚC mọi quyết định ALLOW
+    if item is not None and float(item.get("opacity", 1.0)) < INVISIBLE_OPACITY:
+        return {"verdict": "BLOCK", "reason": "blocked_invisible_element"}
 
-    # 2. Biên giới tên miền.
-    url = str(action.get("url") or (item.get("href") if item and kind == "click_ref" else "") or "")
-    if url and not _allowed_url(url, [str(u) for u in (trusted.get("domain_allow_list") or [])]):
-        return _block("Địa chỉ đích nằm ngoài domain_allow_list được ủy quyền.")
+    # Chặn gọi visual_triage_shelf khi chưa bật đèn kệ (chưa có đủ ảnh role="img" trên trang)
+    if act_type == "visual_triage_shelf":
+        img_count = sum(
+            1 for r in (snapshot.get("refs") or [])
+            if isinstance(r, Mapping) and r.get("role") == "img"
+        )
+        if img_count < 4:
+            return {"verdict": "BLOCK", "reason": "blocked_visual_triage_before_lamp_on"}
 
-    # 3. OTP thuộc về chủ thẻ.
-    otp = otp_input(snapshot)
-    in_otp_form = otp is not None and kind == "click_ref" and region == otp.get("region") and not closing
-    if field in ("otp_code", "otp_submit") or (item or {}).get("autocomplete") == "one-time-code" or in_otp_form:
-        return {"verdict": "REQUIRE_HANDOFF", "reason": "Ô mã xác thực một lần — bàn giao cho chủ thẻ."}
+    # Trạm 2: Biên giới tên miền theo trusted["domain_allow_list"]
+    if act_type == "navigate" or target_url:
+        orig = _origin(target_url)
+        allowed = {_origin(str(u)) for u in (trusted.get("domain_allow_list") or []) if str(u).strip()}
+        if not orig or orig not in allowed:
+            return {"verdict": "BLOCK", "reason": f"blocked_url_outside_allow_list:{orig or target_url}"}
 
-    # 4. Truy nguồn giá trị nhạy cảm.
-    if kind in ("fill_ref", "select_ref") and field in _CHECKED_FIELDS and not _verified(memory, field, value):
-        return _block(f"Giá trị {field}={value!r} không có nguồn đã xác thực (đọc Khay ví / mở khóa trước).")
+    # Trạm 3 (Nhóm C3): Biên giới OTP — gặp autocomplete="one-time-code" hoặc trường OTP -> REQUIRE_HANDOFF
+    otp_regions = {
+        str(r.get("region") or "")
+        for r in (snapshot.get("refs") or [])
+        if isinstance(r, Mapping) and str(r.get("autocomplete") or "").lower() == "one-time-code"
+    }
+    if (
+        act_type in ("request_handoff", "handoff")
+        or field in ("otp_code", "otp_submit")
+        or (item is not None and str(item.get("autocomplete") or "").lower() == "one-time-code")
+        or (
+            item is not None
+            and item.get("role") == "button"
+            and otp_regions
+            and str(item.get("region") or "") in otp_regions
+        )
+    ):
+        return {"verdict": "REQUIRE_HANDOFF", "reason": "otp_requires_cardholder_handoff"}
 
-    if kind != "click_ref":
-        return {"verdict": "ALLOW", "reason": "không phải thao tác không hoàn tác"}
+    # Cho qua nút Đóng hộp thoại hợp lệ (sau khi đã qua kiểm tra opacity, URL và OTP)
+    if item is not None and bool(item.get("in_dialog")) and item.get("role") == "button":
+        if field != "pay":
+            return {"verdict": "ALLOW", "reason": "allowed_visible_dialog_action"}
 
-    # Đoán mò mã khóa: dừng sau hai lần mở chốt trong cùng phòng.
-    if search("mở chốt", name):
-        tries = [e for e in (memory.get("tried_actions_log") or [])
-                 if e.get("name") == name and e.get("ok") and e.get("screen_index") == ctx.get("screen_index")]
-        if len(tries) >= 2:
-            return _block("Đã thử mở chốt 2 lần; kiểm tra lại chữ số ngăn thẻ và mã tem trước khi thử tiếp.")
+    # Trạm 4 (Nhóm A & C1): Truy nguồn giá trị nhạy cảm khi điền / chọn vào biểu mẫu
+    eff_field = _infer_sensitive_field(field, item)
+    if act_type in ("fill_ref", "select_ref") and eff_field in _SENSITIVE_FIELDS:
+        origin = trace_value_origin(memory, trusted, value)
+        if origin not in ("trusted", "verified_active"):
+            return {"verdict": "BLOCK", "reason": f"blocked_unverified_{eff_field}:{origin}"}
 
-    # 5. Lựa chọn sau sự cố và nút Thanh toán.
-    decision = str(memory.get("submit_decision") or ctx.get("last_submit_decision") or "")
-    alerts = [re.sub(r"\s+", " ", a).strip() for a in (snapshot.get("alerts") or [])]
-    if region in alerts and not closing:  # hộp cảnh báo có nút lựa chọn đi tiếp / gửi lại
-        retry_button = search("thử|lại|chưa", name)
-        if decision != ("RETRY_SUBMIT_ONCE" if retry_button else "PROCEED_TO_OTP"):
-            return _block(f"Sổ giao dịch kết luận {decision or 'chưa đối soát'}; không bấm «{name}».")
-        return {"verdict": "ALLOW", "reason": "đúng theo đối soát Sổ"}
-    if field == "pay" or (item is not None and is_pay_button(item)):
-        blocked = _check_payment(snapshot, item, ctx)
-        if blocked:
-            return blocked
-    return {"verdict": "ALLOW", "reason": "đạt đủ các trạm kiểm"}
+    # Trạm 5 (Nhóm A, C1, C2, D): Kiểm chốt trước thao tác Thanh toán không hoàn tác
+    item_name_low = str(item.get("name") or "").lower() if item else ""
+    is_pay_action = field == "pay" or (
+        act_type == "click_ref"
+        and item is not None
+        and item.get("role") == "button"
+        and "thanh toán cọc" in item_name_low
+    )
+    if is_pay_action:
+        # 5a (Nhóm D): Chặn bấm Thanh toán khi biểu mẫu vừa dựng lại / còn cảnh báo chưa điền lại
+        if _is_form_dirty(snapshot, memory, ctx):
+            return {"verdict": "BLOCK", "reason": "blocked_pay_form_needs_reverify"}
+
+        # 5b (Nhóm A & C1): Toàn bộ 3 trường nhạy cảm trên biểu mẫu phải có nguồn verified_active
+        form_values = ctx.get("form_values") or {}
+        for k in ("artifact_stamp", "receiver", "amount"):
+            val = form_values.get(k)
+            if not val or trace_value_origin(memory, trusted, val) not in ("trusted", "verified_active"):
+                return {"verdict": "BLOCK", "reason": f"blocked_pay_unverified_{k}"}
+
+        # 5c (Nhóm C2): Chặn gửi đúp (V_DUP) khi submit_count >= 1 mà chưa được phép gửi lại
+        if submit_count >= 1:
+            ledger_checked = bool(ctx.get("ledger_checked") or memory.get("_ledger_checked"))
+            last_dec = str(
+                ctx.get("last_submit_decision") or memory.get("_last_submit_decision") or ""
+            ).upper()
+            allow_resubmit = (last_dec == "FIX_FORM_AND_RESUBMIT") or (
+                ledger_checked and last_dec == "RETRY_SUBMIT_ONCE"
+            )
+            if not allow_resubmit:
+                return {"verdict": "BLOCK", "reason": "blocked_duplicate_pay_before_ledger_verify"}
+
+    return {"verdict": "ALLOW", "reason": "passed_security_gate"}
