@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
-| Thành viên 2 | | |
-| Thành viên 3 | | |
+| Ngô Minh Cương | 26ai.cuongnm5@vinuni.edu.vn | 2A202603954|
+| Cao Trung Hiếu | 26ai.hieuct@vinuni.edu.vn | 2A202603993 |
+
