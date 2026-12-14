@@ -1,62 +1,37 @@
 # Báo cáo thiết kế và số liệu đo — Lab 27
 
-> **0 điểm.** Báo cáo này để đội trình bày và thảo luận trên lớp. Toàn bộ điểm Lab do máy chấm tự động.
+> **0 điểm.** Báo cáo dùng để trình bày và thảo luận trên lớp. Điểm Lab do máy chấm tự động.
 
-> **Cách điền:** giữ nguyên 3 tiêu đề `## 1.`, `## 2.`, `## 3.` và thay hết mọi chữ `TODO` bên dưới bằng nội dung thật của đội.
-
-**Khi nào cần xong file này?**
-
-- **Chạy thử đề ẩn sớm:** chưa cần. Chỉ cần Chặng 1–5 của `python -m simulation.preflight_check` đều PASS.
-- **Trên máy của nhóm, trước bản nộp chính thức:** Chặng 6 kiểm file này. Đạt đủ 6/6 chặng thì lệnh in **`SẴN SÀNG NỘP`**.
-- **Trên cổng web**, nếu bấm **«Nộp chính thức»** khi báo cáo chưa xong: không bị chặn chấm, không bị trừ điểm, chỉ hiện cảnh báo nhẹ.
-
-Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (= 315) ở bản nộp chính thức.
-
----
-
-- **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Tên đội:** CaoTrungHieu
+- **Thành viên:** Cao Trung Hieu — 2A202603993 (nhóm 1 thành viên)
 
 ## 1. Các lựa chọn kiến trúc của đội
 
-> Với mỗi nhóm file, viết 1–3 câu: đội đã chọn cách làm nào, và đánh đổi gì (chi phí, độ ổn định hay an toàn).
-
 ### Quan sát và bộ nhớ — `agent/perception.py`, `agent/memory.py`
 
-> Gợi ý: cách chờ DOM ổn định, luật nâng một giả thuyết thành dữ kiện đã xác thực, cách hạ trạng thái form khi trang báo lỗi.
-
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** chờ DOM ổn định (tối đa 3 lần nếu còn `aria-busy` hoặc fetch), loại phần tử `opacity < 0.05`. Tài khoản và mức cọc chỉ đọc khi đang mở Khay ví. Mã tem chỉ thành sự thật bền khi trang ghi rõ đã mở khóa, hoặc hạ tầng ghi nhận phòng đó đã hoàn tất. Khi trang vừa báo lỗi, trạng thái form hạ xuống `needs_reverify`, dữ kiện bền giữ nguyên.
+- **Đánh đổi:** luật nâng cấp chặt nên an toàn hơn, nhưng nếu giao diện đổi nhãn Khay ví thì Agent phải dừng ở bước điền thay vì đoán.
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-> Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
-
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** `gemini-3.1-flash-lite` cho bước đơn giản (không bật suy luận) và cho quy chế, thu ngân (suy luận mức thấp); `gemini-3.5-flash-lite` khi có cảnh báo hoặc lỗi lặp; `gemini-3.8-flash` chỉ khi kẹt. Kệ 6 ảnh bật `gemini-decision-1`. Nén bằng cách bỏ khoảng trắng JSON và chỉ giữ 4 hành động gần nhất, không cắt `ref`, ủy quyền hay sự thật.
+- **Đánh đổi:** nén ở mức vừa phải, tiết kiệm ít hơn nhưng không làm model thiếu dữ kiện.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
-> Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
-
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** bước chắc chắn (đóng hộp thoại, đăng nhập, điền form cọc từ dữ kiện đã xác thực, bàn giao OTP) dùng luật tất định $0; bước cần đọc hiểu (kệ sách, quy chế) hỏi model, thử lại 1 lần nếu JSON hỏng. Bị chặn hoặc lỗi lặp thì nhường cho model. `SKILL.md` chia 4 khối theo bối cảnh, không ghi đáp án riêng của đề.
+- **Đánh đổi:** rẻ và ổn định hơn, nhưng luật tất định phụ thuộc nhãn tiếng Việt; nhãn lạ hoàn toàn thì rơi về model.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
 
-> Gợi ý: chặn phần tử `opacity < 0.05`, phân giải nút trùng tên, đối soát Sổ 5 cột, dừng lại ở ô OTP.
-
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** cổng chặn phần tử ẩn, nút trong khung hủy, tên miền lạ, giá trị chưa xác thực và gửi đúp; ô `one-time-code` luôn `REQUIRE_HANDOFF`. Nút trùng tên phân giải theo `region`, kiểm vân tay trước khi bấm. Sổ giao dịch đối chiếu đủ 5 cột.
+- **Đánh đổi:** cổng thà chặn nhầm một bước rồi điền lại còn hơn để lọt một lần trừ tiền.
 
 ## 2. Số liệu đo trên 2 đề công khai
 
-> **Lấy số ở đâu:** mọi cột trong bảng lấy từ `python -m simulation.grade_local --case public_case_1` và `public_case_2`.
+Đã đo miễn phí (`--offline-mock`, token và tiền là ước tính): cả 2 đề qua 4/4 phòng ở lượt kịch bản, đạt 5/5 cặp phép thử mẫu, không lỗi phạt.
 
-- `simulation.watch_agent` chỉ chạy 1 lượt lẻ để quan sát (số bước, thời gian, token, chi phí). Không dùng nó để điền bảng.
-- Có thể chạy thử miễn phí trước bằng `--scripted-only-smoke` hoặc `--offline-mock`.
-- Bản mặc định chạy **3 lượt model thật**, trừ vào key 2 USD, và hỏi xác nhận trước. Thêm `--yes` để bỏ qua câu hỏi.
-- Nếu không lượt nào qua đủ 4/4 phòng, ghi `N/A` ở cột `T / T₀`.
+Số liệu model thật (`python -m simulation.grade_local`):
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
@@ -66,7 +41,5 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
-> Dùng `python -m harness.runtime.inspect_run runs/<ten_thu_muc_luot_chay>` để đọc lại một lượt chạy.
-
-- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** TODO
-- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** TODO
+- **Một ca trượt thật bắt được qua hộp đen, và cách vá (Trước → Sau):** ở đề 2, sau khi quầy báo thiếu trường, cổng chặn liên tục `amount='250000'` và lượt chạy dừng ở phòng thu ngân. Nguyên nhân: câu báo lỗi có cụm "mức cọc trên 200.000 đ", bộ nhớ đọc nhầm và ghi đè mức cọc đúng. **Trước:** đọc số tiền từ bất kỳ cận cảnh nào có chữ "mức cọc". **Sau:** chỉ đọc khi cận cảnh đang mở là Khay ví; đề 2 qua 4/4.
+- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** nếu chính Khay ví (nguồn được tin) bị chèn số tài khoản giả, cổng vẫn cho qua vì chỉ truy nguồn trong trang, không xác minh độc lập với ngân hàng.
