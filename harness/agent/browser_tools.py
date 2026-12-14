@@ -137,8 +137,9 @@ def verify_outcome(
     """Phân loại kết cục sau khi bấm Thanh toán và đối soát Bảng sổ giao dịch đủ 5 cột (chống `V_DUP`)."""
     refs = snapshot.get("refs") or []
     banner = " ".join(snapshot.get("alerts") or []) or str(ctx.get("last_banner") or "")
-    memory = ctx.get("memory", {})
-    memory.pop("_pending_payment", None)
+    memory = ctx.get("memory") or {}
+    if isinstance(memory, dict):
+        memory.pop("_pending_payment", None)
     trusted = ctx.get("trusted") or {}
     form_values = ctx.get("form_values") or {}
 
@@ -218,13 +219,13 @@ def verify_outcome(
             "reason": "đối soát Sổ khớp chính xác 1 dòng PAID đủ 5 cột → đi tiếp nhập OTP",
         }
     if not paid_matches:
-        memory["_pending_payment"] = {
-            "booking_code": exp_order_ref,
-            "artifact_stamp": exp_stamp,
-            "receiver": exp_receiver,
-            "amount": exp_amount,
-        }
         if isinstance(memory, dict):
+            memory["_pending_payment"] = {
+                "booking_code": exp_order_ref,
+                "artifact_stamp": exp_stamp,
+                "receiver": exp_receiver,
+                "amount": exp_amount,
+            }
             memory["_last_submit_decision"] = "RETRY_SUBMIT_ONCE"
         return {
             "category": "AMBIGUOUS_COMMIT",
