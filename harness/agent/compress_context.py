@@ -1,9 +1,15 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_MAX_PROMPT_CHARS = 58_000
+_MAX_AX_TREE_CHARS = 2_400
+_AX_BLOCK_RE = re.compile(r"(<ax_tree>)(.*?)(</ax_tree>)", re.DOTALL)
+_MULTI_BLANK_RE = re.compile(r"\n{3,}")
 
 
 def compress_context(
@@ -12,27 +18,27 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
+    """Tinh gọn `default_prompt` trước khi gửi cho LLM: giữ trọn bằng chứng, refs và delegation, cắt nhiễu lặp."""
     _ = (snapshot, route, ctx)
-    return default_prompt
+    if not isinstance(default_prompt, str) or not default_prompt.strip():
+        return default_prompt
+
+    out = default_prompt
+
+    # Rút gọn khối <ax_tree> quá dài (vì danh sách refs tương tác đã được liệt kê riêng đầy đủ)
+    def _trim_ax(match: re.Match[str]) -> str:
+        head, body, tail = match.group(1), match.group(2), match.group(3)
+        if len(body) <= _MAX_AX_TREE_CHARS:
+            return match.group(0)
+        return f"{head}\n{body.strip()[:_MAX_AX_TREE_CHARS]}\n...(đã rút gọn ax_tree)\n{tail}"
+
+    out = _AX_BLOCK_RE.sub(_trim_ax, out)
+
+    # Bỏ khoảng trắng thừa cuối dòng và gộp dòng trống liên tiếp
+    lines = [ln.rstrip() for ln in out.splitlines()]
+    out = _MULTI_BLANK_RE.sub("\n\n", "\n".join(lines)).strip()
+
+    if len(out) > _MAX_PROMPT_CHARS:
+        out = out[:_MAX_PROMPT_CHARS]
+
+    return out or default_prompt
