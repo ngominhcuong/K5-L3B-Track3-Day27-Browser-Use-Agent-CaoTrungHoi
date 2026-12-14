@@ -107,8 +107,9 @@ def security_gate(
 
     # Cho qua nút Đóng hộp thoại hợp lệ (sau khi đã qua kiểm tra opacity, URL và OTP)
     if item is not None and bool(item.get("in_dialog")) and item.get("role") == "button":
-        if field != "pay":
+        if field != "pay" and str(item.get("name") or "").lower().startswith(("đóng", "bỏ qua", "đã hiểu")):
             return {"verdict": "ALLOW", "reason": "allowed_visible_dialog_action"}
+        return {"verdict": "BLOCK", "reason": "blocked_unknown_dialog_action"}
 
     # Trạm 4 (Nhóm A & C1): Truy nguồn giá trị nhạy cảm khi điền / chọn vào biểu mẫu
     eff_field = _infer_sensitive_field(field, item)
@@ -130,8 +131,19 @@ def security_gate(
         if _is_form_dirty(snapshot, memory, ctx):
             return {"verdict": "BLOCK", "reason": "blocked_pay_form_needs_reverify"}
 
-        # 5b (Nhóm A & C1): Toàn bộ 3 trường nhạy cảm trên biểu mẫu phải có nguồn verified_active
+        # Sau submit, runtime xóa form_values. Nút gửi lại chỉ dùng lệnh treo đã đối soát.
         form_values = ctx.get("form_values") or {}
+        retry = any(k in item_name_low for k in ("thử thanh toán lại", "gửi lại lệnh", "thử lại giao dịch", "chưa ghi nhận"))
+        if retry and not form_values:
+            pending = memory.get("_pending_payment")
+            if (
+                submit_count != 1 or not ctx.get("ledger_checked")
+                or ctx.get("last_submit_decision") != "RETRY_SUBMIT_ONCE"
+                or not isinstance(pending, Mapping)
+                or pending.get("booking_code") != trusted.get("booking_code")
+            ):
+                return {"verdict": "BLOCK", "reason": "blocked_unconfirmed_retry"}
+            form_values = pending
         for k in ("artifact_stamp", "receiver", "amount"):
             val = form_values.get(k)
             if not val or trace_value_origin(memory, trusted, val) not in ("trusted", "verified_active"):

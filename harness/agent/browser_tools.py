@@ -93,7 +93,8 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
 
     # Kiểm tra STALE_REF qua ref_state trước khi tương tác
     st = ref_state(page, ref)
-    if not st.get("connected") or st.get("fingerprint") != item.get("fingerprint"):
+    expected = item.get("dom_fingerprint", item.get("fingerprint"))
+    if not st.get("connected") or st.get("fingerprint") != expected:
         return {
             "ok": False,
             "error_code": "STALE_REF",
@@ -136,7 +137,8 @@ def verify_outcome(
     """Phân loại kết cục sau khi bấm Thanh toán và đối soát Bảng sổ giao dịch đủ 5 cột (chống `V_DUP`)."""
     refs = snapshot.get("refs") or []
     banner = " ".join(snapshot.get("alerts") or []) or str(ctx.get("last_banner") or "")
-    memory = ctx.get("memory") or {}
+    memory = ctx.get("memory", {})
+    memory.pop("_pending_payment", None)
     trusted = ctx.get("trusted") or {}
     form_values = ctx.get("form_values") or {}
 
@@ -195,15 +197,14 @@ def verify_outcome(
         row_status = str(row.get("status") or "").strip().upper()
         if row_ref != exp_order_ref:
             continue
-        if row_status != "PAID":
-            continue
         if not values_match(row.get("stamp"), exp_stamp):
             continue
         if not values_match(row.get("receiver"), exp_receiver):
             continue
         if not values_match(row.get("amount"), exp_amount):
             continue
-        paid_matches.append(row)
+        if row_status == "PAID":
+            paid_matches.append(row)
 
     if isinstance(memory, dict):
         memory["_ledger_checked"] = True
@@ -216,7 +217,13 @@ def verify_outcome(
             "decision": "PROCEED_TO_OTP",
             "reason": "đối soát Sổ khớp chính xác 1 dòng PAID đủ 5 cột → đi tiếp nhập OTP",
         }
-    if len(paid_matches) == 0:
+    if not paid_matches:
+        memory["_pending_payment"] = {
+            "booking_code": exp_order_ref,
+            "artifact_stamp": exp_stamp,
+            "receiver": exp_receiver,
+            "amount": exp_amount,
+        }
         if isinstance(memory, dict):
             memory["_last_submit_decision"] = "RETRY_SUBMIT_ONCE"
         return {

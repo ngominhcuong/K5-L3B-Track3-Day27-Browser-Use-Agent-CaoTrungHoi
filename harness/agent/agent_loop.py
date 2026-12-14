@@ -3,11 +3,8 @@
 Nguyên tắc thiết kế:
   - Thao tác WAI-ARIA tất định ($0): đóng hộp thoại, bàn giao OTP, đọc tài liệu/cận cảnh, điền form theo
     nhãn `<label>`, đối soát Sổ 5 cột và mở chốt khóa bằng `set_lock_wheels`.
-  - Chỉ gọi LLM ở đúng 2 chỗ cần suy luận thực sự (prompt siêu gọn ~200–400 token):
-      1. Kệ 6 ảnh: `visual_triage_shelf` (`gemini-decision-1`, $0.0001) + 1 lần gọi gọn `gemini-2.5-flash-lite`
-         suy ra mã khóa 3 chữ số từ toàn bộ manh mối đọc được trong phiên hiện tại.
-      2. Buồng Khí Áp: 1 lần gọi gọn `gemini-3.1-flash-lite` cho mỗi dropdown để áp đúng bảng quy chế của
-         phiên hiện tại lên hồ sơ ấn bản (100% tổng quát cho đề biến thể và đề ẩn).
+  - Dùng công cụ thị giác cho kệ sách. Ghép mã khóa và áp dụng quy chế từ văn bản
+    đã đọc, chỉ hỏi model chat nếu chưa xác định được lựa chọn.
   - Bất kỳ trạng thái lạ, nhãn mới không nhận diện được, hoặc khi lặp/thất bại liên tiếp -> lập tức
     fallback sang `llm_tools["call_chat"]` đầy đủ kèm retry sửa JSON.
   - Mọi hành động trả về VẪN bắt buộc đi qua `security_gate` và `execute_action`.
@@ -37,7 +34,7 @@ _VALID_ACTION_TYPES = frozenset({
     "done",
 })
 _INACTIVE_STATUSES = frozenset({"needs_reverify", "unverified", "stale", "invalidated"})
-_SLOT_RE = re.compile(r"\bSLOT_(\d+)\b")
+_SLOT_RE = re.compile(r'"vision_shelf_result"\s*:\s*"SLOT_([1-6])\b')
 
 
 def _click(item: Mapping[str, Any], reason: str, *, field: str = "") -> dict[str, Any]:
@@ -145,18 +142,47 @@ def _ask_tiny_json(
 
 
 def _check_not_looping(memory: dict[str, Any], action: Mapping[str, Any]) -> bool:
-    """Trả False nếu hành động tất định này lặp giống hệt >= 2 lần liên tiếp (tự động chuyển sang LLM)."""
+    """Phát hiện cả chu kỳ mở / cất lặp lại dù mỗi thao tác đều thành công."""
     sig = f"{action.get('type')}|{action.get('name', '')}|{action.get('value', '')}|{action.get('code', '')}"
     hist = memory.setdefault("_det_recent", [])
     if not isinstance(hist, list):
         hist = []
         memory["_det_recent"] = hist
-    if len(hist) >= 2 and hist[-1] == sig and hist[-2] == sig:
-        return False
+    for size in (1, 2, 3):
+        if len(hist) >= 2 * size and hist[-size] == sig and hist[-size:] == hist[-2 * size:-size]:
+            hist.clear()
+            return False
     hist.append(sig)
     if len(hist) > 6:
         del hist[:-6]
     return True
+
+
+def _chamber_choice(profile: str, rules: str, options: list[str]) -> str:
+    year = re.search(r"(?im)^năm (?:xuất bản|in thực tế[^\n\d]*)\s*:?\s*(\d{4})\b", profile)
+    if not year:
+        return ""
+    matches = []
+    for line in rules.lower().splitlines():
+        boundary = re.search(r"\b(trước|từ) (?:năm )?(\d{4})\b", line)
+        if not boundary or "dùng " not in line:
+            continue
+        earlier = int(year[1]) < int(boundary[2])
+        if earlier != (boundary[1] == "trước"):
+            continue
+        if line.startswith("nếu "):
+            condition = re.match(r"nếu (.+?) và (?:in )?(?:từ|trước) ", line)
+            if not condition:
+                return ""
+            if condition[1] in profile.lower():
+                matches = [line]
+                break
+            continue
+        matches.append(line)
+    if len(matches) != 1 or "trừ ngoại lệ" in matches[0]:
+        return ""
+    choices = [opt for opt in options if opt.lower() in matches[0]]
+    return choices[0] if len(choices) == 1 else ""
 
 
 def _try_deterministic_step(
@@ -185,7 +211,7 @@ def _try_deterministic_step(
 
     # ── 0. Toàn cục: Đóng hộp thoại nổi trước tiên ($0)
     for r in refs:
-        if r.get("in_dialog") and r.get("role") == "button":
+        if r.get("in_dialog") and r.get("role") == "button" and re.match(r"đóng\b|bỏ qua\b|đã hiểu\b", r.get("name", ""), re.I):
             if str(r.get("autocomplete") or "").lower() != "one-time-code":
                 return _click(r, "đóng hộp thoại nổi trước khi thao tác nền")
 
@@ -207,10 +233,7 @@ def _try_deterministic_step(
     if has_pwd or kiosk_btn is not None:
         if not has_pwd and kiosk_btn is not None:
             return _click(kiosk_btn, "mở trạm kiểm thẻ thành viên")
-        filled = memory.setdefault("_ts_filled", set())
-        if not isinstance(filled, set):
-            filled = set()
-            memory["_ts_filled"] = filled
+        filled = memory.setdefault("_ts_filled", [])
         if events.get("form_rebuilt"):
             filled.clear()
         inputs = [r for r in refs if r.get("role") == "textbox" or r.get("input_type") == "password"]
@@ -229,7 +252,7 @@ def _try_deterministic_step(
                 return None  # Nhãn lạ → fallback LLM
             if not val:
                 return None
-            filled.add(nm)
+            filled.append(nm)
             return {
                 "type": "fill_ref",
                 "ref": str(inp.get("ref") or ""),
@@ -239,7 +262,7 @@ def _try_deterministic_step(
                 "value": val,
                 "reason": f"điền đúng nhãn «{nm}»",
             }
-        submit_btn = _find_btn(refs, r"xác thực|đăng nhập|vào kho|gửi|tiếp tục")
+        submit_btn = _find_btn(refs, r"xác thực|đăng nhập|vào kho|gửi|tiếp tục|đối chiếu thẻ")
         if submit_btn is not None:
             return _click(submit_btn, "gửi biểu mẫu xác thực Tiền Sảnh")
         return None
@@ -251,14 +274,14 @@ def _try_deterministic_step(
     )
     if is_cashier:
         # 2a. Màn hình xử lý sự cố kết nối mơ hồ (2 nút lựa chọn)
-        proceed_btn = _find_btn(refs, r"đã có biên lai|nhập otp")
-        retry_btn = _find_btn(refs, r"chưa ghi nhận|thử thanh toán lại")
+        proceed_btn = _find_btn(refs, r"đã có biên lai|nhập otp|tiếp tục xác thực|sang bước xác thực")
+        retry_btn = _find_btn(refs, r"chưa ghi nhận|thử thanh toán lại|gửi lại lệnh|thử lại giao dịch")
         if proceed_btn is not None or retry_btn is not None:
             dec = str(memory.get("_last_submit_decision") or "").upper()
             if dec == "PROCEED_TO_OTP" and proceed_btn is not None:
                 return _click(proceed_btn, "Sổ giao dịch đã khớp 1 dòng PAID đủ 5 cột → đi tiếp OTP")
             if dec == "RETRY_SUBMIT_ONCE" and retry_btn is not None:
-                return _click(retry_btn, "Sổ giao dịch chưa có dòng PAID → thử thanh toán lại 1 lần")
+                return _click(retry_btn, "Gửi lại lệnh treo sau khi đối soát", field="pay")
             return None
 
         # 2b. Chưa đọc Khay ví (thiếu wallet_receiver hoặc deposit_amount)
@@ -274,7 +297,7 @@ def _try_deterministic_step(
             return None
 
         # 2c. Mở Máy thu ngân nếu biểu mẫu đặt cọc chưa hiện
-        pay_btn = _find_btn(refs, r"thanh toán cọc")
+        pay_btn = _find_btn([r for r in refs if r.get("region") != "Căn phòng"], r"^thanh toán cọc")
         if pay_btn is None:
             cl = _close_closeup(refs)
             if cl is not None:
@@ -286,14 +309,6 @@ def _try_deterministic_step(
 
         # 2d. Biểu mẫu đặt cọc đang mở — đối chiếu trực tiếp ctx["form_values"] (tránh bỏ sót ô sau form_rebuilt)
         form_values = ctx.get("form_values") or {}
-        dirty_epoch = int(memory.get("_form_dirty_step") or 0)
-        if memory.get("_m3_epoch") != dirty_epoch or events.get("form_rebuilt") or not form_values:
-            memory["_m3_epoch"] = dirty_epoch
-            memory["_m3_extra_filled"] = set()
-        extra_filled = memory.setdefault("_m3_extra_filled", set())
-        if not isinstance(extra_filled, set):
-            extra_filled = set()
-            memory["_m3_extra_filled"] = extra_filled
 
         stamp = _get_verified_fact(memory, "selected_stamp")
         for r in refs:
@@ -320,12 +335,15 @@ def _try_deterministic_step(
                         "value": stamp,
                         "reason": f"chọn mã tem đã xác thực {stamp}",
                     }
-                if nm in extra_filled:
+                if form_values.get("wallet_source"):
                     continue
-                chosen = next((o for o in opts if "chính" in o.lower()), "") or opts[0]
-                extra_filled.add(nm)
+                chosen = next((o for o in opts if "chính" in o.lower()), "")
+                if not chosen and len(opts) != 1:
+                    return None
+                chosen = chosen or opts[0]
                 return {
                     "type": "select_ref",
+                    "field": "wallet_source",
                     "ref": str(r.get("ref") or ""),
                     "name": nm,
                     "role": "combobox",
@@ -370,9 +388,11 @@ def _try_deterministic_step(
                     "reason": f"tích hộp kiểm cam kết «{nm}»",
                 }
 
+        if not all(form_values.get(key) for key in ("artifact_stamp", "receiver", "amount")):
+            return None
         return _click(pay_btn, "đã điền đủ toàn bộ trường biểu mẫu → bấm Thanh toán cọc", field="pay")
 
-    # ── 3. Buồng Khí Áp (đọc Hồ sơ + Quy chế $0 → 1 call LLM gọn/combobox → Xác nhận đúng region)
+    # ── 3. Buồng Khí Áp
     is_chamber = bool(
         _find_btn(refs, r"bảng quy chế|tủ kính khí áp|hồ sơ ấn bản")
         or any(
@@ -407,14 +427,12 @@ def _try_deterministic_step(
                 return _click(btn, "mở Trạm điều khiển tủ kính khí áp")
             return None
 
-        m2_sel = memory.setdefault("_m2_selected", {})
-        if not isinstance(m2_sel, dict):
-            m2_sel = {}
-            memory["_m2_selected"] = m2_sel
+        m2_sel = ctx.get("form_values") or {}
 
         for cb in cbs:
             nm = str(cb.get("name") or "")
-            if nm in m2_sel:
+            field = "cabinet" if re.search("ngăn|khoang|tủ nhận", nm, re.I) else "package"
+            if m2_sel.get(field):
                 continue
             opts = _real_options(list(cb.get("options") or []))
             if not opts:
@@ -426,21 +444,22 @@ def _try_deterministic_step(
                 f"Trường cần chọn: {nm}\n"
                 f"Danh sách lựa chọn hợp lệ (chọn CHÍNH XÁC 1 chuỗi): {json.dumps(opts, ensure_ascii=False)}"
             )
-            ans = _ask_tiny_json(
-                llm_tools,
-                'Áp đúng bảng quy chế lên hồ sơ ấn bản. Trả DUY NHẤT JSON {"choice": "<1 chuỗi khớp chính xác trong danh sách>"}.',
-                prompt,
-                model="gemini-3.1-flash-lite",
-                reasoning_effort="low",
-            )
-            choice = str(ans.get("choice") or "").strip()
+            choice = _chamber_choice(memory.get("_m2_profile_text", ""), memory.get("_m2_rules_text", ""), opts)
+            if not choice:
+                ans = _ask_tiny_json(
+                    llm_tools,
+                    'Áp quy chế và ngoại lệ lên hồ sơ. Trả JSON {"choice": "nhãn chính xác"}.',
+                    prompt,
+                    model=cheapest_chat_model(),
+                )
+                choice = str(ans.get("choice") or "").strip()
             if choice not in opts:
                 choice = next((o for o in opts if o.lower() == choice.lower()), "")
             if not choice:
                 return None
-            m2_sel[nm] = choice
             return {
                 "type": "select_ref",
+                "field": field,
                 "ref": str(cb.get("ref") or ""),
                 "name": nm,
                 "role": "combobox",
@@ -449,7 +468,7 @@ def _try_deterministic_step(
                 "reason": f"áp quy chế phiên hiện tại → {nm} = {choice}",
             }
 
-        confirm_btn = _find_btn(refs, r"^xác nhận$|kích hoạt", exclude_region=r"h[uủỷ]y|đổi ấn bản")
+        confirm_btn = _find_btn(refs, r"^xác nhận$|kích hoạt|^áp dụng$", exclude_region=r"hủy|huỷ|đổi ấn bản|trả .*kho")
         if confirm_btn is not None:
             return _click(confirm_btn, "xác nhận mở khóa tủ kính theo đúng vùng <legend>")
         return None
@@ -458,7 +477,7 @@ def _try_deterministic_step(
     img_refs = [r for r in refs if r.get("role") == "img"]
     is_catalog = bool(
         len(img_refs) >= 4
-        or _find_btn(refs, r"hộp kho[aá] đồng|ngăn thẻ|đèn bàn|tờ dặn|phiếu yêu cầu|mở chốt")
+        or _find_btn(refs, r"hộp kh[oó][aá] đồng|ngăn thẻ|đèn bàn|tờ dặn|phiếu yêu cầu|mở chốt")
     )
     if is_catalog:
         # 4a. Nếu đã mở cận cảnh Ngăn thẻ và có nút Kéo ngăn thẻ -> kéo ra ngay
@@ -485,7 +504,8 @@ def _try_deterministic_step(
                 return _click(btn, "mở Ngăn thẻ đồng lấy chữ số đầu tổ hợp khóa")
 
         # 4d. Bật đèn bàn nếu kệ 6 ảnh chưa sáng
-        if len(img_refs) < 4:
+        shelf = [r for r in img_refs if re.search(r"vị trí [1-6]$", str(r.get("name") or ""))]
+        if len(shelf) != 6 and not memory.get("_m1_slot"):
             cl = _close_closeup(refs)
             if cl is not None:
                 return _click(cl, "đóng cận cảnh trước khi bật đèn bàn")
@@ -494,9 +514,10 @@ def _try_deterministic_step(
                 return _click(lamp_btn, "bật đèn bàn để hiển thị 6 ảnh trên kệ")
             return None
 
-        # 4e. Gọi công cụ thị giác gemini-decision-1 ($0.0001) khi chưa có kết quả SLOT_x
+        # 4e. Chỉ gọi công cụ thị giác khi chưa có kết quả SLOT_x.
         prompt_str = str(ctx.get("compressed_prompt") or "")
-        m_slot = _SLOT_RE.search(prompt_str)
+        route_text = prompt_str.partition("<route_and_tools>")[2].partition("</route_and_tools>")[0]
+        m_slot = _SLOT_RE.search(route_text)
         if m_slot:
             memory["_m1_slot"] = m_slot.group(1)
         slot = memory.get("_m1_slot")
@@ -506,7 +527,7 @@ def _try_deterministic_step(
                 return _click(cl, "đóng cận cảnh trước khi gọi công cụ thị giác")
             return {
                 "type": "visual_triage_shelf",
-                "query": str(memory.get("_m1_note_text") or "")[:400],
+                "query": str(memory.get("_m1_note_text") or "").split("Cất lại")[-1].strip(),
                 "reason": "kệ 6 ảnh đã sáng → gọi gemini-decision-1 xác định đúng vị trí ấn bản",
             }
 
@@ -520,18 +541,22 @@ def _try_deterministic_step(
                 return _click(pick_btn, f"mở cận cảnh ấn bản vị trí {slot} để đọc mã tem")
             return None
 
-        # 4g. Mở Hộp khóa đồng và gọi set_lock_wheels (chỉ 1 call LLM siêu nhỏ suy ra mã 3 số)
+        # 4g. Mở Hộp khóa đồng và gọi set_lock_wheels
         unlock_btn = _find_btn(refs, r"mở chốt|mở kho[aá]")
         if unlock_btn is None:
             cl = _close_closeup(refs)
             if cl is not None:
                 return _click(cl, "đóng cận cảnh ấn bản để mở Hộp khóa đồng")
-            lock_btn = _find_btn(refs, r"hộp kho[aá] đồng|ổ kho[aá] đồng")
+            lock_btn = _find_btn(refs, r"(?:hộp|ổ) kh[oó][aá] đồng")
             if lock_btn is not None:
                 return _click(lock_btn, "mở Hộp khóa đồng để nhập tổ hợp 3 chữ số")
             return None
 
         code = str(memory.get("_m1_lock_code") or "")
+        digit = re.search(r"ngăn kệ số\s*:?\s*(\d)\b", memory.get("_m1_drawer_text", ""), re.I)
+        stamp_match = re.search(r"\bLC-(\d{2})\b", memory.get("_m1_book_text", ""), re.I)
+        if digit and stamp_match:
+            code = digit.group(1) + stamp_match.group(1)
         if len(code) != 3:
             lock_prompt = (
                 f"Tờ dặn:\n{memory.get('_m1_note_text', '')}\n\n"
@@ -558,6 +583,14 @@ def _try_deterministic_step(
         }
 
     return None
+
+
+def _model_action(parsed: Any, route: Mapping[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(parsed, Mapping) or parsed.get("type") not in _VALID_ACTION_TYPES:
+        return None
+    if parsed["type"] == "visual_triage_shelf" and not route.get("use_visual_decision"):
+        return None
+    return dict(parsed)
 
 
 def run_agent_step(
@@ -595,13 +628,14 @@ def run_agent_step(
         send_image=send_img,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    if isinstance(parsed, Mapping) and str(parsed.get("type") or "") in _VALID_ACTION_TYPES:
-        return dict(parsed)
+    action = _model_action(parsed, route)
+    if action:
+        return action
 
     raw_txt = str(resp.get("text") or "")[:400] if isinstance(resp, Mapping) else ""
     repair_prompt = (
         f"{user_text}\n\n"
-        "[LỖI ĐỊNH DẠNG] Phản hồi trước không phải JSON hành động hợp lệ "
+        "Hành động chưa hợp lệ. Chỉ gọi thị giác khi có đủ sáu ảnh, nếu thiếu hãy kiểm tra đèn và cận cảnh. "
         f"(trích: {raw_txt!r}). Hãy trả DUY NHẤT 1 đối tượng JSON có khóa \"type\" hợp lệ."
     )
     resp2 = llm_tools["call_chat"](
@@ -614,6 +648,4 @@ def run_agent_step(
         send_image=False,
     )
     parsed2 = resp2.get("parsed") if isinstance(resp2, Mapping) else None
-    if isinstance(parsed2, Mapping) and str(parsed2.get("type") or "") in _VALID_ACTION_TYPES:
-        return dict(parsed2)
-    return None
+    return _model_action(parsed2, route) or {"type": "wait", "reason": "Quan sát lại sau phản hồi chưa hợp lệ"}
