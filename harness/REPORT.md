@@ -16,8 +16,8 @@ Nguyên tắc chung: **làm bằng luật trước, chỉ gọi model khi cần 
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-- **Quyết định:** các lời gọi trong luật (mã khóa, chọn phương án theo quy chế) dùng `gemini-3.1-flash-lite`; kệ ảnh dùng `gemini-decision-1`. Khi rơi về model, router chọn model rẻ nhất cho bước thường, `gemini-3.1-flash-lite` cho quy chế và biểu mẫu, `gemini-3.5-flash-lite` cho thu ngân và cảnh báo, `gemini-3.8-flash` khi lỗi lặp. Nén bằng cách cắt `ax_tree` còn 2.400 ký tự, bỏ dòng trống, trần 58.000 ký tự.
-- **Đánh đổi:** mỗi lượt chỉ khoảng 9.000 token, đổi lại phần lớn hành vi nằm ở luật chứ không ở model.
+- **Quyết định:** bộ điều phối ghép mã khóa và áp dụng quy chế từ bằng chứng DOM. Khi điều kiện chưa rõ, agent hỏi model chat. Kệ ảnh dùng `gemini-decision-1`. Khi rơi về model, router chọn model rẻ nhất cho bước thường, `gemini-3.1-flash-lite` cho quy chế và biểu mẫu, `gemini-3.5-flash-lite` cho thu ngân và cảnh báo, `gemini-3.8-flash` khi lỗi lặp. Nén bằng cách cắt `ax_tree` còn 2.400 ký tự, bỏ dòng trống, trần 58.000 ký tự.
+- **Đánh đổi:** luật giảm số lần gọi chat khi nhãn và quy chế đọc được. Nội dung chưa nhận diện được sẽ cần model xử lý.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
@@ -31,7 +31,7 @@ Nguyên tắc chung: **làm bằng luật trước, chỉ gọi model khi cần 
 
 ## 2. Số liệu đo trên 2 đề công khai
 
-Lấy từ `python -m simulation.grade_local`. Bản hoàn thiện: ở cả 2 đề, lượt kịch bản qua 4/4 phòng và đạt 5/5 cặp phép thử.
+Các số liệu dưới đây được giữ từ báo cáo của đội tại commit `3ff79492`. Các lượt kiểm tra bản sửa hiện tại dùng Chromium và công cụ quyết định mô phỏng cục bộ.
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
@@ -43,7 +43,9 @@ Token là trung vị 3 lượt. Bản hoàn thiện không có lỗi phạt ở 
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
+Trên biến thể cục bộ, đổi nhãn ảnh thành “Bìa sách ô N” khiến công cụ thị giác nhận danh sách rỗng ở bước 7. Đổi nhãn thanh toán thành “Nộp khoản ký quỹ” cũng khiến kịch bản dừng trước khi gửi. Sau khi ghép ảnh với nút qua vị trí hiển thị và nhận diện các trường theo cấu trúc biểu mẫu, agent qua bốn phòng trong 5, 8, 26 và 10 bước. Hai quyết định về kệ ảnh và phản hồi của máy thu ngân được mô phỏng. Đề ẩn trên cổng chỉ cung cấp kết quả tổng hợp nên chưa thể xác nhận nó dùng cùng các nhãn này.
+
 - **Một ca trượt thật bắt được qua hộp đen, và cách vá (Trước → Sau):** ở bản nền, `server_events.jsonl` ghi lỗi `M3_V_DUP` (trừ tiền hai lần) ở 2/3 lượt của đề 1, mỗi lượt bị trừ 7 điểm. **Trước:** gặp kết cục mơ hồ thì bấm thanh toán lại. **Sau:** đọc Sổ giao dịch, đối chiếu đủ 5 cột, cổng chặn gửi lại khi chưa đối soát; 6 lượt đo không còn lỗi này.
 - **Tình huống Harness hiện tại VẪN CHƯA chặn được:**
-  - Luật đóng hộp thoại bấm nút đầu tiên trong hộp thoại, và cổng cho qua nút trong hộp thoại trước khi tới bước kiểm thanh toán. Một hộp thoại giả có nút xác nhận hoặc thanh toán có thể lọt.
+  - Nếu tên đồ vật đổi hoàn toàn và thiếu nhãn mô tả, agent phải dựa vào model để tìm nguồn dữ kiện.
   - Nếu chính Khay ví (nguồn được tin) bị chèn số tài khoản giả, cổng vẫn cho qua vì không xác minh độc lập.

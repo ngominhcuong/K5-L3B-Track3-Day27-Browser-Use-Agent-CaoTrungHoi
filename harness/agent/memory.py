@@ -218,7 +218,14 @@ def update_memory(
     ]
     close_joined = " ".join(close_names)
     if close_joined:
-        if any(k in close_joined for k in ("tờ dặn", "phiếu yêu cầu", "ghi chú")):
+        if "ngăn kệ số:" in text_low:
+            memory["_m1_drawer_text"] = text[:1500]
+        elif _STAMP_RE.search(text) and any(
+            r.get("role") == "img" and "cận cảnh" in str(r.get("name", "")).lower()
+            for r in refs if isinstance(r, Mapping)
+        ):
+            memory["_m1_book_text"] = text[:1500]
+        elif any(k in close_joined for k in ("tờ dặn", "phiếu yêu cầu", "ghi chú")):
             memory["_m1_note_text"] = text[:1500]
         elif "ngăn thẻ" in close_joined:
             if not any(

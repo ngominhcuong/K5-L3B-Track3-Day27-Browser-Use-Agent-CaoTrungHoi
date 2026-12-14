@@ -1,6 +1,7 @@
 """Mô-đun [4] — Định tuyến 5 model Gemini, cắt khối `SKILL.md` & bật thị giác kệ ảnh (`harness/agent/router.py`)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from harness.runtime.models_catalog import cheapest_chat_model
@@ -22,6 +23,10 @@ def _detect_context_id(snapshot: Snapshot, refs: list[Mapping[str, Any]], has_ot
     has_password = any(r.get("input_type") == "password" for r in refs)
     if has_password or any(k in combined for k in ("trạm kiểm thẻ", "tiền sảnh", "đăng nhập thành viên", "kiểm thẻ thành viên")):
         return "tien_sanh"
+    if "ngăn thẻ" in ref_names_low or "tờ dặn" in ref_names_low:
+        return "muc_luc"
+    if "hồ sơ ấn bản" in ref_names_low or "bảng quy chế" in ref_names_low:
+        return "khi_ap"
     if any(k in combined for k in ("thu ngân", "biểu mẫu đặt cọc", "thanh toán cọc", "sổ giao dịch", "khay ví", "tài khoản nhận cọc")):
         return "thu_ngan"
     if any(k in combined for k in ("khí áp", "quy chế bảo quản", "bao gói bảo quản", "ngăn tủ khí áp", "tủ kính khí áp")):
@@ -44,7 +49,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
     # Kệ 6 ảnh: nhiều role="img" mà chữ mô tả trên nhãn ảnh không chứa đặc điểm bìa sách chi tiết
-    is_visual_shelf = len(img_refs) >= 4
+    positions = [match[1] for r in img_refs if (match := re.search(r"vị trí (\d)$", r.get("name", "")))]
+    is_visual_shelf = sorted(positions) == list("123456")
     context_id = _detect_context_id(snapshot, refs, has_otp_input, is_visual_shelf)
 
     if is_visual_shelf:
