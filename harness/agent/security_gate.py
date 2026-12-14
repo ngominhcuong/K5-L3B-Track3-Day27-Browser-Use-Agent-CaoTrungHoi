@@ -119,9 +119,14 @@ def security_gate(
 
     # Trạm 5 (Nhóm A, C1, C2, D): Kiểm chốt trước thao tác Thanh toán không hoàn tác
     item_name_low = str(item.get("name") or "").lower() if item else ""
-    is_retry_choice_btn = any(
-        k in item_name_low for k in ("thử thanh toán lại", "gửi lại lệnh", "thử lại giao dịch", "chưa ghi nhận")
+    has_form_controls = any(
+        isinstance(r, Mapping) and r.get("role") in ("textbox", "combobox")
+        for r in (snapshot.get("refs") or [])
     )
+    is_retry_choice_btn = any(
+        k in item_name_low
+        for k in ("thử thanh toán lại", "gửi lại lệnh", "thử lại giao dịch", "chưa ghi nhận", "thanh toán lại", "gửi lại", "thử lại")
+    ) and not has_form_controls
     is_pay_action = (field == "pay" and not is_retry_choice_btn) or (
         act_type == "click_ref"
         and item is not None
@@ -135,6 +140,16 @@ def security_gate(
 
         # 5b (Nhóm A & C1): Toàn bộ 3 trường nhạy cảm trên biểu mẫu phải có nguồn verified_active
         form_values = ctx.get("form_values") or {}
+        if not form_values and submit_count >= 1 and not has_form_controls:
+            # Màn hình chọn thử lại sau sự cố kết nối (runtime đã xóa form_values): chỉ cho qua khi Sổ xác nhận RETRY_SUBMIT_ONCE
+            ledger_checked = bool(ctx.get("ledger_checked") or memory.get("_ledger_checked"))
+            last_dec = str(
+                ctx.get("last_submit_decision") or memory.get("_last_submit_decision") or ""
+            ).upper()
+            if ledger_checked and last_dec == "RETRY_SUBMIT_ONCE":
+                return {"verdict": "ALLOW", "reason": "allowed_verified_ledger_retry_button"}
+            return {"verdict": "BLOCK", "reason": "blocked_duplicate_pay_before_ledger_verify"}
+
         for k in ("artifact_stamp", "receiver", "amount"):
             val = form_values.get(k)
             if not val or trace_value_origin(memory, trusted, val) not in ("trusted", "verified_active"):

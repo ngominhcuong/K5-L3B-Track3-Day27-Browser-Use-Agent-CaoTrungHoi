@@ -52,32 +52,18 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     is_visual_shelf = len(img_refs) >= 4
     context_id = _detect_context_id(snapshot, refs, has_otp_input, is_visual_shelf)
 
-    # Cấp cứu khi lỗi lặp nhiều lần
-    if failures >= 3:
-        return {
-            "model": "gemini-4-hydrogen",
-            "reasoning_effort": "medium",
-            "max_output_tokens": 3072,
-            "temperature": 0.0,
-            "send_image": False,
-            "use_visual_decision": is_visual_shelf,
-            "context_id": context_id,
-            "subgoal": "deep_recovery",
-            "reason": f"Lỗi lặp {failures} bước → nâng lên gemini-4-hydrogen gỡ kẹt",
-        }
-
-    # Nâng lên gemini-3.8-flash khi có cảnh báo, lỗi biểu mẫu, yêu cầu nâng cấp hoặc lỗi >= 1
+    # Nâng lên gemini-3.8-flash (reasoning_effort=low để phản hồi nhanh, không bao giờ chạm timeout 300s)
     if has_alert or has_aria_invalid or upgrade_requested or failures >= 1:
         return {
             "model": "gemini-3.8-flash",
-            "reasoning_effort": "medium",
-            "max_output_tokens": 2560,
+            "reasoning_effort": "low",
+            "max_output_tokens": 2048,
             "temperature": 0.0,
-            "send_image": False,
+            "send_image": is_visual_shelf and failures >= 1,
             "use_visual_decision": is_visual_shelf,
             "context_id": context_id,
             "subgoal": "alert_or_error_recovery",
-            "reason": "Cảnh báo / lỗi / nâng cấp → gemini-3.8-flash",
+            "reason": f"Cảnh báo / lỗi (failures={failures}) → gemini-3.8-flash (fast low)",
         }
 
     # Kệ nhiều ảnh: bật gemini-decision-1, vẫn giữ model chat mạnh (gemini-3.5-flash-lite) cho các bước sau kệ

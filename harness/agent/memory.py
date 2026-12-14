@@ -20,12 +20,13 @@ _STAMP_LABELED_RE = re.compile(
 )
 _RECEIVER_TK_RE = re.compile(r"\b(TK-[A-Z0-9_-]+?)(?=Copy\b|Sao\s*chép\b|[a-z]|[^A-Z0-9_-]|$)")
 _RECEIVER_LABELED_RE = re.compile(
-    r"(?:tài\s+khoản\s+nhận(?:\s+cọc)?(?:\s+chính\s+thức)?|số\s+tài\s+khoản(?:\s+nhận)?)\s*[:\-–]?\s*\n?\s*"
-    r"([A-Z]{2,6}-[A-Z0-9_-]+?)(?=Copy\b|Sao\s*chép\b|[a-z]|[^A-Z0-9_-]|$)",
+    r"(?:tài\s+khoản|thụ\s+hưởng|người\s+nhận|đơn\s+vị\s+nhận)[^\n:]{0,60}[:\-–]?\s*\n?\s*"
+    r"([A-Z]{2,8}-[A-Z0-9_-]+?)(?=Copy\b|Sao\s*chép\b|[a-z]|[^A-Z0-9_-]|$)",
     re.IGNORECASE,
 )
+_GENERIC_CODE_RE = re.compile(r"\b([A-Z]{2,8}-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?=Copy\b|Sao\s*chép\b|[a-z]|[^A-Z0-9_-]|$)")
 _AMOUNT_LABELED_RE = re.compile(
-    r"(?:mức\s+cọc(?:\s+quy\s+định)?|số\s+tiền\s+cọc(?:\s+quy\s+định)?|tiền\s+đặt\s+cọc|khoản\s+cọc|phí\s+cọc|ký\s+quỹ)\s*[:\-–]?\s*\n?\s*(\d[\d.,\s]*\d|\d+)",
+    r"(?:mức\s+cọc|số\s+tiền\s+cọc|tiền\s+đặt\s+cọc|khoản\s+cọc|phí\s+cọc|phí\s+bảo\s+đảm|ký\s+quỹ|cần\s+nộp)[^\d]{0,40}(\d[\d.,\s]*\d|\d+)",
     re.IGNORECASE,
 )
 _AMOUNT_UNIT_RE = re.compile(r"\b(\d{1,3}(?:[.,]\d{3})+|\d{5,9})\s*(?:đ|₫|vnd)\b", re.IGNORECASE)
@@ -34,6 +35,7 @@ _DIGIT_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_STAMP_PREFIXES = ("PH-", "TV-", "TK-", "VI-", "BK-", "SAMPLE-")
+_NON_RECEIVER_PREFIXES = ("LC-", "PH-", "TV-", "VI-", "BK-", "SAMPLE-")
 
 
 def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, bool]:
@@ -114,23 +116,32 @@ def _find_stamp(text: str) -> tuple[str, str]:
 def _is_official_wallet_view(text_low: str, refs: list[Any], alerts: list[str]) -> bool:
     if alerts:
         return False
-    # Không trích tài khoản/số tiền từ chính biểu mẫu đặt cọc đang nhập hoặc hộp thoại thông báo
+    if any(k in text_low for k in ("đang khóa", "đang khoá", "chưa mở khóa", "chưa mở khoá")):
+        return False
+    # Không trích tài khoản/số tiền từ chính biểu mẫu đặt cọc đang nhập
     has_form_inputs = any(
         isinstance(r, Mapping) and r.get("role") in ("textbox", "combobox")
         for r in refs
     )
     if has_form_inputs:
         return False
-    return any(
+    # Bất kỳ cận cảnh tài liệu chính thức nào (có nút "Cất lại:") hoặc trang chứa thông tin ví/tài khoản/cọc
+    has_closeup = any(
+        isinstance(r, Mapping) and str(r.get("name") or "").lower().startswith("cất lại:")
+        for r in refs
+    )
+    return has_closeup or any(
         k in text_low
         for k in (
             "khay ví",
             "ví thành viên",
-            "tài khoản nhận",
+            "tài khoản",
+            "thụ hưởng",
             "mức cọc",
             "số tiền cọc",
             "tiền đặt cọc",
             "khoản cọc",
+            "phí bảo đảm",
             "ký quỹ",
             "chính thức",
         )
@@ -219,6 +230,12 @@ def update_memory(
     # [3.1] Trích dữ kiện bền từ tài liệu chính thức (Khay ví / Phiếu cọc — tổng quát theo nhãn & dạng dữ liệu)
     if _is_official_wallet_view(text_low, refs, alerts):
         m_recv = _RECEIVER_TK_RE.search(text) or _RECEIVER_LABELED_RE.search(text)
+        if not m_recv:
+            for m_gen in _GENERIC_CODE_RE.finditer(text):
+                cand_code = m_gen.group(1).upper()
+                if not cand_code.startswith(_NON_RECEIVER_PREFIXES):
+                    m_recv = m_gen
+                    break
         if m_recv:
             recv_val = m_recv.group(1).upper()
             _put_verified(
